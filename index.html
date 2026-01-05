@@ -1,0 +1,474 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>台股量大排行即時看板</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/vue@3/dist/vue.global.js"></script>
+    <style>
+        /* 自定義加載動畫 */
+        .loader {
+            border: 3px solid #f3f3f3;
+            border-radius: 50%;
+            border-top: 3px solid #3b82f6;
+            width: 20px;
+            height: 20px;
+            -webkit-animation: spin 1s linear infinite; /* Safari */
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+        [v-cloak] { display: none; }
+    </style>
+</head>
+<body class="bg-gray-100 text-gray-800 font-sans">
+
+    <div id="app" v-cloak class="min-h-screen flex flex-col">
+        
+        <!-- Header -->
+        <header class="bg-white shadow-sm sticky top-0 z-50">
+            <div class="max-w-7xl mx-auto px-4 py-4 flex flex-col md:flex-row justify-between items-center gap-4">
+                <div class="flex items-center gap-2">
+                    <h1 class="text-xl font-bold text-blue-600">台股量大排行 Top 100 (上市+上櫃)</h1>
+                    <span class="text-xs px-2 py-1 rounded bg-gray-200 text-gray-600">v1.1</span>
+                </div>
+
+                <div class="flex items-center gap-3">
+                    <label class="flex items-center gap-2 text-sm cursor-pointer select-none" title="解決 GitHub Pages 無法直接存取證交所 API 的問題">
+                        <input type="checkbox" v-model="useProxy" class="form-checkbox h-4 w-4 text-blue-600 rounded">
+                        <span>使用 CORS 代理</span>
+                    </label>
+                    <button 
+                        @click="fetchData" 
+                        :disabled="loading"
+                        class="flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:bg-blue-300 transition-colors shadow-sm text-sm font-medium">
+                        <div v-if="loading" class="loader"></div>
+                        <span>{{ loading ? '資料讀取中...' : '重新整理' }}</span>
+                    </button>
+                </div>
+            </div>
+            
+            <!-- Progress Bar -->
+            <div v-if="loading" class="h-1 w-full bg-gray-200 overflow-hidden">
+                <div class="h-full bg-blue-500 transition-all duration-300" :style="{ width: progress + '%' }"></div>
+            </div>
+            
+            <!-- Status Message -->
+            <div v-if="statusMsg" class="bg-yellow-50 px-4 py-2 text-xs text-center text-yellow-800 border-b border-yellow-100">
+                {{ statusMsg }}
+            </div>
+            <div v-if="errorMsg" class="bg-red-50 px-4 py-2 text-xs text-center text-red-600 border-b border-red-100">
+                {{ errorMsg }}
+            </div>
+        </header>
+
+        <!-- Main Content -->
+        <main class="flex-grow max-w-7xl w-full mx-auto px-2 md:px-4 py-6">
+            
+            <!-- Info Stats -->
+            <div class="mb-4 text-xs text-gray-500 flex justify-between items-end px-2">
+                <div>
+                    最後更新：{{ lastUpdateTime || '尚未更新' }} <br>
+                    資料來源：台灣證券交易所 (TWSE)、證券櫃檯買賣中心 (TPEx)
+                </div>
+                <div>
+                    總筆數: {{ stocks.length }}
+                </div>
+            </div>
+
+            <!-- Table Card -->
+            <div class="bg-white rounded-lg shadow overflow-hidden border border-gray-200">
+                <div class="overflow-x-auto">
+                    <table class="w-full text-sm text-left">
+                        <thead class="text-xs text-gray-700 uppercase bg-gray-50 border-b">
+                            <tr>
+                                <th class="px-3 py-3 w-16 text-center">市場</th>
+                                <th class="px-3 py-3 w-20">代號</th>
+                                <th class="px-3 py-3 min-w-[120px]">名稱</th>
+                                <th class="px-3 py-3 text-right">成交量</th>
+                                <th class="px-3 py-3 text-right">現價</th>
+                                <th class="px-3 py-3 text-right text-gray-500 hidden md:table-cell">昨收</th>
+                                <th class="px-3 py-3 text-right">漲跌</th>
+                                <th class="px-3 py-3 text-right">幅度</th>
+                                <th class="px-3 py-3 text-right text-gray-400 text-xs hidden lg:table-cell">更新時間</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-gray-100">
+                            <tr v-if="stocks.length === 0 && !loading">
+                                <td colspan="9" class="px-6 py-10 text-center text-gray-400">
+                                    尚無資料，請點擊「重新整理」
+                                </td>
+                            </tr>
+                            <tr v-for="stock in stocks" :key="stock.fullCode" class="hover:bg-gray-50 transition-colors">
+                                <td class="px-3 py-3 text-center">
+                                    <span :class="stock.market === '上市' ? 'bg-blue-100 text-blue-800' : 'bg-green-100 text-green-800'" class="px-2 py-0.5 rounded text-xs font-medium">
+                                        {{ stock.market }}
+                                    </span>
+                                </td>
+                                <td class="px-3 py-3 font-mono font-medium text-gray-600">{{ stock.code }}</td>
+                                <td class="px-3 py-3 font-medium text-gray-900">{{ stock.name }}</td>
+                                <td class="px-3 py-3 text-right font-mono text-gray-600">{{ formatNumber(stock.volume) }}</td>
+                                
+                                <!-- Price -->
+                                <td class="px-3 py-3 text-right font-mono font-bold" :class="getPriceColor(stock.change)">
+                                    {{ stock.price !== null ? stock.price.toFixed(2) : '--' }}
+                                </td>
+                                
+                                <!-- Prev Close (Hidden on mobile) -->
+                                <td class="px-3 py-3 text-right font-mono text-gray-500 hidden md:table-cell">
+                                    {{ stock.prevClose !== null ? stock.prevClose.toFixed(2) : '--' }}
+                                </td>
+
+                                <!-- Change -->
+                                <td class="px-3 py-3 text-right font-mono" :class="getPriceColor(stock.change)">
+                                    <span v-if="stock.change > 0">▲</span>
+                                    <span v-if="stock.change < 0">▼</span>
+                                    {{ stock.change !== null ? Math.abs(stock.change).toFixed(2) : '--' }}
+                                </td>
+
+                                <!-- Change Pct -->
+                                <td class="px-3 py-3 text-right font-mono" :class="getPriceColor(stock.change)">
+                                    <span v-if="stock.changePct !== null" class="px-1.5 py-0.5 rounded" :class="getBgColor(stock.change)">
+                                        {{ (stock.changePct * 100).toFixed(2) }}%
+                                    </span>
+                                    <span v-else>--</span>
+                                </td>
+
+                                <!-- Time (Hidden on small screens) -->
+                                <td class="px-3 py-3 text-right text-xs text-gray-400 hidden lg:table-cell">
+                                    {{ stock.updateTime || '--:--:--' }}
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </main>
+
+        <footer class="bg-white border-t py-4 text-center text-xs text-gray-400">
+            <p>本工具僅供參考，不保證資料即時性與正確性，投資請自負風險。</p>
+        </footer>
+
+    </div>
+
+    <script>
+        const { createApp, ref, computed } = Vue;
+
+        createApp({
+            setup() {
+                const stocks = ref([]);
+                const loading = ref(false);
+                const progress = ref(0);
+                const statusMsg = ref('');
+                const errorMsg = ref('');
+                const useProxy = ref(true); // Default true for GitHub Pages compatibility
+                const lastUpdateTime = ref('');
+
+                // 定義代理伺服器列表 (Fallback 機制)
+                const PROXY_PROVIDERS = [
+                    // Provider 1: corsproxy.io
+                    (url) => `https://corsproxy.io/?${encodeURIComponent(url)}`,
+                    // Provider 2: allorigins.win
+                    (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}`
+                ];
+
+                // 輔助函式：數字格式化
+                const formatNumber = (num) => {
+                    if (num === null || num === undefined) return '--';
+                    return new Intl.NumberFormat('en-US').format(num);
+                };
+
+                // 輔助函式：取得顏色
+                const getPriceColor = (val) => {
+                    if (val > 0) return 'text-red-600';
+                    if (val < 0) return 'text-green-600'; // 台股跌是綠色
+                    return 'text-gray-800';
+                };
+                
+                const getBgColor = (val) => {
+                    if (val > 0) return 'bg-red-50';
+                    if (val < 0) return 'bg-green-50';
+                    return 'bg-gray-100';
+                };
+
+                // 輔助函式：強化的安全 Fetch (含自動重試 Proxy)
+                const safeFetch = async (url, options = {}) => {
+                    // 若不使用代理，直接 Fetch
+                    if (!useProxy.value) {
+                        const res = await fetch(url, options);
+                        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                        return await res.json();
+                    }
+
+                    // 嘗試所有代理伺服器
+                    let lastError = null;
+                    for (const formatProxy of PROXY_PROVIDERS) {
+                        try {
+                            const targetUrl = formatProxy(url);
+                            const res = await fetch(targetUrl, options);
+                            
+                            // 檢查 HTTP 狀態
+                            if (!res.ok) {
+                                // 429 Too Many Requests 或 500+ 錯誤才視為 Proxy 失敗，嘗試下一個
+                                // 一般 404 可能只是資料找不到，但為了保險起見，如果是 5xx 就換 proxy
+                                if (res.status >= 500 || res.status === 429) {
+                                    throw new Error(`Proxy returned ${res.status}`);
+                                }
+                                throw new Error(`HTTP ${res.status}`);
+                            }
+                            
+                            return await res.json();
+                        } catch (e) {
+                            console.warn(`Proxy fetch failed:`, e.message);
+                            lastError = e;
+                            // 繼續嘗試下一個 Proxy
+                        }
+                    }
+                    
+                    // 如果全部失敗
+                    throw lastError || new Error('所有代理伺服器皆無法連線');
+                };
+
+                // 1. 抓取上市 (TWSE) 每日資料
+                const fetchTwseDaily = async () => {
+                    statusMsg.value = '正在下載上市成交量資料...';
+                    const url = 'https://openapi.twse.com.tw/v1/exchangeReport/STOCK_DAY_ALL';
+                    const data = await safeFetch(url);
+                    
+                    // 轉換並過濾
+                    const list = data
+                        .filter(d => d.Code && d.TradeVolume)
+                        .map(d => ({
+                            code: d.Code,
+                            name: d.Name,
+                            volume: parseInt(d.TradeVolume) || 0,
+                            market: '上市',
+                            type: 'tse'
+                        }))
+                        .sort((a, b) => b.volume - a.volume)
+                        .slice(0, 100); // Top 100
+                    
+                    return list;
+                };
+
+                // 2. 抓取上櫃 (TPEx) 每日資料 (需處理日期回溯)
+                const fetchTpexDaily = async () => {
+                    statusMsg.value = '正在下載上櫃成交量資料...';
+                    
+                    // 產生民國年日期字串 (e.g., 113/01/01)
+                    const getRocDate = (dateObj) => {
+                        const year = dateObj.getFullYear() - 1911;
+                        const month = String(dateObj.getMonth() + 1).padStart(2, '0');
+                        const day = String(dateObj.getDate()).padStart(2, '0');
+                        return `${year}/${month}/${day}`;
+                    };
+
+                    let data = [];
+                    let attempts = 0;
+                    const maxAttempts = 10;
+                    const today = new Date();
+
+                    while (attempts < maxAttempts) {
+                        const targetDate = new Date(today);
+                        targetDate.setDate(today.getDate() - attempts);
+                        const rocDate = getRocDate(targetDate);
+                        
+                        // TPEx API: l=zh-tw, d=日期, s=0,asc,0
+                        const url = `https://www.tpex.org.tw/openapi/v1/tpex_mainboard_daily_close_quotes?l=zh-tw&d=${rocDate}&s=0,asc,0`;
+                        
+                        try {
+                            const res = await safeFetch(url);
+                            // API 回傳格式可能有異，有時是直接 Array，有時包在 data 裡
+                            const rawData = Array.isArray(res) ? res : (res.data || []);
+                            
+                            if (rawData.length > 0) {
+                                data = rawData;
+                                statusMsg.value = `取得上櫃資料 (日期: ${rocDate})`;
+                                break;
+                            }
+                        } catch (e) {
+                            // 忽略錯誤，繼續嘗試前一天
+                            // console.log(`TPEx fetch failed for ${rocDate}: ${e.message}`);
+                        }
+                        attempts++;
+                    }
+
+                    if (data.length === 0) {
+                        console.warn('無法取得上櫃資料');
+                        return [];
+                    }
+
+                    // 轉換並過濾
+                    const list = data
+                        .filter(d => d.Code && d.TradeVolume && /^[0-9]+$/.test(d.Code)) // 確保代號純數字，過濾權證
+                        .map(d => ({
+                            code: d.Code,
+                            name: d.Name,
+                            volume: parseInt(d.TradeVolume) || 0,
+                            market: '上櫃',
+                            type: 'otc'
+                        }))
+                        .sort((a, b) => b.volume - a.volume)
+                        .slice(0, 100); // Top 100
+
+                    return list;
+                };
+
+                // 3. 抓取 MIS 即時行情
+                const fetchRealtime = async (stockList) => {
+                    if (stockList.length === 0) return [];
+                    
+                    statusMsg.value = '正在更新即時股價...';
+                    
+                    // 建立查詢字串 (ex_ch=tse_2330.tw|otc_8069.tw...)
+                    // MIS API 可能有長度限制，這裡做分批處理 (Chunking)
+                    const chunkSize = 50; 
+                    const chunks = [];
+                    
+                    for (let i = 0; i < stockList.length; i += chunkSize) {
+                        chunks.push(stockList.slice(i, i + chunkSize));
+                    }
+
+                    const resultArray = [];
+                    let finishedChunks = 0;
+
+                    for (const chunk of chunks) {
+                        const queryStr = chunk.map(s => `${s.type}_${s.code}.tw`).join('|');
+                        const timestamp = new Date().getTime();
+                        // json=1, delay=0
+                        const url = `https://mis.twse.com.tw/stock/api/getStockInfo.jsp?ex_ch=${queryStr}&json=1&delay=0&_=${timestamp}`;
+
+                        try {
+                            const res = await safeFetch(url);
+                            if (res && res.msgArray) {
+                                res.msgArray.forEach(item => {
+                                    resultArray.push(item);
+                                });
+                            }
+                        } catch (e) {
+                            console.error('MIS Fetch Error', e);
+                        }
+                        
+                        finishedChunks++;
+                        progress.value = 50 + (finishedChunks / chunks.length) * 50;
+                    }
+
+                    return resultArray;
+                };
+
+                const fetchData = async () => {
+                    loading.value = true;
+                    errorMsg.value = '';
+                    statusMsg.value = '初始化...';
+                    progress.value = 5;
+                    stocks.value = [];
+
+                    try {
+                        // 1. 並行抓取上市與上櫃日資料
+                        const [twseList, tpexList] = await Promise.all([
+                            fetchTwseDaily(),
+                            fetchTpexDaily()
+                        ]);
+
+                        progress.value = 40;
+                        
+                        // 2. 合併與基礎整理
+                        let combined = [...twseList, ...tpexList];
+                        // 這裡可以選擇要合併後取 Top 100 還是各自 Top 100。
+                        // 原 M Script 邏輯是：各自取完 Top 100 後再合併，所以總共會有約 200 檔。
+                        
+                        // 3. 抓取即時報價
+                        const misData = await fetchRealtime(combined);
+                        
+                        // 4. 整合資料
+                        // 建立 MIS 查表 Map
+                        const misMap = new Map();
+                        misData.forEach(m => {
+                            // m.c 是代號, m.ch 是全名代號(例如 2330.tw)
+                            if (m.c) misMap.set(m.c, m);
+                        });
+
+                        const finalStocks = combined.map(s => {
+                            const rt = misMap.get(s.code);
+                            
+                            let price = null;
+                            let prevClose = null;
+                            let updateTime = null;
+                            let change = null;
+                            let changePct = null;
+
+                            if (rt) {
+                                // z: 最近成交價, y: 昨收
+                                price = rt.z !== '-' ? parseFloat(rt.z) : null;
+                                prevClose = rt.y !== '-' ? parseFloat(rt.y) : null;
+                                
+                                // tlong: epoch string
+                                if (rt.tlong) {
+                                    const d = new Date(parseInt(rt.tlong));
+                                    updateTime = d.toLocaleTimeString('zh-TW', { hour12: false });
+                                }
+
+                                if (price !== null && prevClose !== null) {
+                                    change = price - prevClose;
+                                    if (prevClose !== 0) {
+                                        changePct = change / prevClose;
+                                    }
+                                }
+                            }
+
+                            return {
+                                ...s,
+                                price,
+                                prevClose,
+                                updateTime,
+                                change,
+                                changePct
+                            };
+                        });
+
+                        // 5. 排序：市場優先 (上市 -> 上櫃)，其次成交量
+                        // M Script: Sort by Market asc, Volume desc
+                        finalStocks.sort((a, b) => {
+                            if (a.market !== b.market) return a.market.localeCompare(b.market); // '上市' < '上櫃' ? check utf8
+                            // 其實 '上市' vs '上櫃', 筆畫 '市'(5) < '櫃'(18), so 上市排前面
+                            return b.volume - a.volume;
+                        });
+
+                        stocks.value = finalStocks;
+                        lastUpdateTime.value = new Date().toLocaleString('zh-TW');
+                        statusMsg.value = '';
+
+                    } catch (e) {
+                        errorMsg.value = '資料讀取失敗: ' + e.message + (useProxy.value ? '' : ' (試著開啟 CORS 代理)');
+                        console.error(e);
+                    } finally {
+                        loading.value = false;
+                        progress.value = 100;
+                        setTimeout(() => progress.value = 0, 1000);
+                    }
+                };
+
+                // Auto fetch on mount
+                fetchData();
+
+                return {
+                    stocks,
+                    loading,
+                    progress,
+                    statusMsg,
+                    errorMsg,
+                    useProxy,
+                    lastUpdateTime,
+                    fetchData,
+                    formatNumber,
+                    getPriceColor,
+                    getBgColor
+                };
+            }
+        }).mount('#app');
+    </script>
+</body>
+</html>
